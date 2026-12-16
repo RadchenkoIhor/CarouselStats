@@ -1,10 +1,11 @@
-
-import BigWorld
 import os
 import json
 import gzip
 import time
 import math
+import hashlib
+
+import BigWorld
 
 from StringIO import StringIO
 
@@ -14,6 +15,9 @@ from .config import (
     RETRY_INTERVAL,
     CACHE_CHECK_INTERVAL,
     REQUEST_TIMEOUT,
+    REQUEST_WATCHDOG_TIMEOUT,
+    MAX_RESPONSE_SIZE,
+    MAX_JSON_SIZE,
     CACHE_DIR,
     DATA_FILE,
     META_FILE,
@@ -26,7 +30,10 @@ from .logger import log, log_exception
 _active = False
 _pending = False
 _callback = None
+_watchdog = None
 _update_handler = None
+
+_request_id = 0
 
 _expected = {}
 _metadata = {}
@@ -37,60 +44,142 @@ def ensure_directory():
         os.makedirs(CACHE_DIR)
 
 
+def serialize_json(data):
+    return json.dumps(
+        data,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False
+    )
+
+
+def data_digest(data):
+    return hashlib.sha256(
+        serialize_json(data)
+    ).hexdigest()
+
+
+def reject_json_constant(value):
+    raise ValueError(
+        "Invalid JSON numeric constant: %s" % value
+    )
+
+
+def parse_json(body):
+    data = json.loads(
+        body,
+        parse_constant=reject_json_constant
+    )
+
+    serialize_json(data)
+
+    return data
+
+
 def read_json(path):
+    with open(path, "rb") as stream:
+        body = stream.read(MAX_JSON_SIZE + 1)
+
+    if len(body) > MAX_JSON_SIZE:
+        raise ValueError("JSON file size limit exceeded")
+
+    return parse_json(body)
+
+
+def read_valid_json(path, validator):
     for candidate in (path, path + ".bak"):
         if not os.path.isfile(candidate):
             continue
 
         try:
-            with open(candidate, "rb") as stream:
-                return json.load(stream)
+            data = read_json(candidate)
+            validated = validator(data)
+
+            if candidate != path:
+                log("Backup loaded: %s" % candidate)
+
+            return data, validated, candidate
 
         except Exception:
             log_exception(
-                "Unable to read: %s" % candidate
+                "Invalid cache file: %s" % candidate
             )
 
-    return None
+    return None, None, None
 
 
-def write_json(path, data):
+def write_json(path, data, validator):
     ensure_directory()
 
     temporary = path + ".tmp"
     backup = path + ".bak"
 
-    with open(temporary, "wb") as stream:
-        json.dump(
-            data,
-            stream,
-            ensure_ascii=True,
-            separators=(",", ":")
-        )
+    payload = serialize_json(data)
 
-        stream.flush()
-        os.fsync(stream.fileno())
-
-    if os.path.isfile(path):
-        if os.path.isfile(backup):
-            os.remove(backup)
-
-        os.rename(path, backup)
+    if len(payload) > MAX_JSON_SIZE:
+        raise ValueError("JSON size limit exceeded")
 
     try:
-        os.rename(temporary, path)
+        with open(temporary, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
 
-    except Exception:
-        if (
-            not os.path.isfile(path)
-            and os.path.isfile(backup)
-        ):
-            os.rename(backup, path)
+        validator(read_json(temporary))
 
-        raise
+        primary_valid = False
 
-    if os.path.isfile(backup):
-        os.remove(backup)
+        if os.path.isfile(path):
+            try:
+                validator(read_json(path))
+                primary_valid = True
+
+            except Exception:
+                log(
+                    "Invalid primary file: %s" % path
+                )
+
+        if primary_valid:
+            if os.path.isfile(backup):
+                os.remove(backup)
+
+            os.rename(path, backup)
+
+        elif os.path.isfile(path):
+            os.remove(path)
+
+        try:
+            os.rename(temporary, path)
+
+        except Exception:
+            if (
+                not os.path.isfile(path)
+                and os.path.isfile(backup)
+            ):
+                try:
+                    with open(backup, "rb") as source:
+                        with open(path, "wb") as target:
+                            target.write(source.read())
+                            target.flush()
+                            os.fsync(target.fileno())
+
+                except Exception:
+                    log_exception(
+                        "Cache rollback failed: %s" % path
+                    )
+
+            raise
+
+    finally:
+        if os.path.isfile(temporary):
+            try:
+                os.remove(temporary)
+
+            except Exception:
+                log_exception(
+                    "Temporary file cleanup failed"
+                )
 
 
 def validate_expected_values(data):
@@ -103,8 +192,13 @@ def validate_expected_values(data):
     if not isinstance(header, dict):
         raise ValueError("Invalid header")
 
-    if not header.get("version"):
-        raise ValueError("Missing data version")
+    version = header.get("version")
+
+    if (
+        not isinstance(version, basestring)
+        or not version.strip()
+    ):
+        raise ValueError("Invalid data version")
 
     if not isinstance(vehicles, list) or not vehicles:
         raise ValueError("Invalid vehicle list")
@@ -153,11 +247,102 @@ def validate_expected_values(data):
                     "Invalid expected value: %s" % field
                 )
 
+            if field == "expWinRate" and value > 100:
+                raise ValueError(
+                    "Invalid expected win rate"
+                )
+
             values[field] = value
 
         result[vehicle_id] = values
 
     return result
+
+
+def validate_metadata(data):
+    if not isinstance(data, dict):
+        raise ValueError("Invalid metadata root")
+
+    result = {}
+
+    for field in (
+        "last_attempt_at",
+        "last_checked_at",
+        "last_download_at"
+    ):
+        if field not in data:
+            raise ValueError(
+                "Missing metadata field: %s" % field
+            )
+
+        value = data[field]
+
+        if (
+            isinstance(value, bool)
+            or not isinstance(
+                value, (int, long, float)
+            )
+        ):
+            raise ValueError(
+                "Invalid metadata field: %s" % field
+            )
+
+        value = float(value)
+
+        if (
+            math.isnan(value)
+            or math.isinf(value)
+            or value < 0
+        ):
+            raise ValueError(
+                "Invalid metadata timestamp: %s" % field
+            )
+
+        result[field] = value
+
+    for field in (
+        "source_version",
+        "etag",
+        "last_modified",
+        "data_sha256"
+    ):
+        value = data.get(field)
+
+        if (
+            value is not None
+            and not isinstance(value, basestring)
+        ):
+            raise ValueError(
+                "Invalid metadata field: %s" % field
+            )
+
+        result[field] = value
+
+    digest = result.get("data_sha256")
+
+    if digest is not None:
+        if (
+            len(digest) != 64
+            or any(
+                char not in "0123456789abcdef"
+                for char in digest
+            )
+        ):
+            raise ValueError("Invalid cache digest")
+
+    return result
+
+
+def default_metadata():
+    return {
+        "last_attempt_at": 0.0,
+        "last_checked_at": 0.0,
+        "last_download_at": 0.0,
+        "source_version": None,
+        "etag": None,
+        "last_modified": None,
+        "data_sha256": None
+    }
 
 
 def elapsed_since(timestamp):
@@ -180,7 +365,18 @@ def elapsed_since(timestamp):
 
 
 def save_metadata():
-    write_json(META_FILE, _metadata)
+    try:
+        write_json(
+            META_FILE,
+            _metadata,
+            validate_metadata
+        )
+
+        return True
+
+    except Exception:
+        log_exception("Unable to save metadata")
+        return False
 
 
 def load_cache():
@@ -188,36 +384,91 @@ def load_cache():
     global _metadata
 
     _expected = {}
+    _metadata = default_metadata()
 
-    metadata = read_json(META_FILE)
-
-    _metadata = (
-        metadata
-        if isinstance(metadata, dict)
-        else {}
+    _, metadata, metadata_source = read_valid_json(
+        META_FILE,
+        validate_metadata
     )
 
-    data = read_json(DATA_FILE)
+    if metadata is not None:
+        _metadata = metadata
+    else:
+        log("Valid metadata not found")
 
-    if data is None:
-        log("Local cache not found")
+    metadata_dirty = metadata_source != META_FILE
+
+    data, validated, source = read_valid_json(
+        DATA_FILE,
+        validate_expected_values
+    )
+
+    if validated is None:
+        _metadata["last_checked_at"] = 0.0
+
+        log("Valid local cache not found")
+
+        if metadata is not None and metadata_dirty:
+            if save_metadata():
+                log("Primary metadata restored from backup")
+
         return
 
-    try:
-        _expected = validate_expected_values(data)
+    version = data["header"]["version"]
+    digest = data_digest(data)
 
-        version = data["header"]["version"]
+    _expected = validated
 
-        if _metadata.get("source_version") != version:
-            _metadata["last_checked_at"] = 0
+    if (
+        _metadata.get("source_version") != version
+        or _metadata.get("data_sha256") != digest
+        or source != DATA_FILE
+    ):
+        _metadata["last_checked_at"] = 0.0
+        _metadata["etag"] = None
+        _metadata["last_modified"] = None
 
-        log("Local cache loaded")
-        log("Expected Values version: %s" % version)
-        log("Expected Values entries: %d" % len(_expected))
+        metadata_dirty = True
 
-    except Exception:
-        _expected = {}
-        log_exception("Local cache validation failed")
+        log("Cache metadata mismatch. Refresh required")
+
+    _metadata["source_version"] = version
+    _metadata["data_sha256"] = digest
+
+    log("Local cache loaded")
+    log("Expected Values version: %s" % version)
+    log("Expected Values entries: %d" % len(_expected))
+
+    if source != DATA_FILE:
+        try:
+            write_json(
+                DATA_FILE,
+                data,
+                validate_expected_values
+            )
+
+            metadata_dirty = True
+
+            log("Primary cache restored from backup")
+
+        except Exception:
+            log_exception("Primary cache recovery failed")
+            log("Using Expected Values in memory")
+            return
+
+    if metadata_dirty:
+        if save_metadata():
+            if metadata_source == META_FILE + ".bak":
+                log("Primary metadata restored from backup")
+
+            elif metadata_source is None:
+                log("Primary metadata reconstructed")
+
+            else:
+                log("Cache metadata synchronized")
+
+        else:
+            log("Cache metadata recovery failed")
 
 
 def notify_update():
@@ -231,14 +482,60 @@ def notify_update():
             )
 
 
-def on_response(response):
+def log_fallback():
+    if _expected:
+        log("Using previous Expected Values cache")
+    else:
+        log("Expected Values unavailable")
+
+
+def cancel_watchdog():
+    global _watchdog
+
+    if _watchdog is not None:
+        callback = _watchdog
+        _watchdog = None
+
+        try:
+            BigWorld.cancelCallback(callback)
+
+        except Exception:
+            log_exception(
+                "Watchdog cancellation failed"
+            )
+
+
+def on_timeout(request_id):
+    global _pending
+    global _watchdog
+
+    if (
+        not _active
+        or not _pending
+        or request_id != _request_id
+    ):
+        return
+
+    _watchdog = None
+    _pending = False
+
+    log("Expected Values request watchdog timeout")
+    log_fallback()
+
+
+def on_response(request_id, response):
     global _pending
     global _expected
 
-    _pending = False
-
-    if not _active:
+    if (
+        not _active
+        or not _pending
+        or request_id != _request_id
+    ):
         return
+
+    _pending = False
+    cancel_watchdog()
 
     try:
         status = response.responseCode
@@ -255,57 +552,88 @@ def on_response(response):
         if not body:
             raise ValueError("Empty HTTP response")
 
+        if len(body) > MAX_RESPONSE_SIZE:
+            raise ValueError(
+                "HTTP response size limit exceeded"
+            )
+
         log("Downloaded bytes: %d" % len(body))
 
         if body.startswith("\x1f\x8b"):
             with gzip.GzipFile(
                 fileobj=StringIO(body)
             ) as archive:
-                body = archive.read()
+                body = archive.read(MAX_JSON_SIZE + 1)
 
-        data = json.loads(body)
+        if len(body) > MAX_JSON_SIZE:
+            raise ValueError("JSON size limit exceeded")
+
+        data = parse_json(body)
         validated = validate_expected_values(data)
+        digest = data_digest(data)
 
-        headers = {
-            str(key).lower(): value
-            for key, value in response.headers().items()
-        }
+        headers = {}
 
-        write_json(DATA_FILE, data)
+        try:
+            headers = {
+                str(key).lower(): value
+                for key, value in response.headers().items()
+            }
+
+        except Exception:
+            log_exception("Unable to read HTTP headers")
 
         now = time.time()
+        changed = _expected != validated
+
+        _expected = validated
 
         _metadata.update({
             "last_checked_at": now,
             "last_download_at": now,
             "source_version": data["header"]["version"],
+            "data_sha256": digest,
             "etag": headers.get("etag"),
             "last_modified": headers.get("last-modified")
         })
 
-        save_metadata()
-
-        _expected = validated
-
-        log("Expected Values cache updated")
         log("Expected Values version: %s" % (
             data["header"]["version"]
         ))
+
         log("Expected Values entries: %d" % len(_expected))
 
-        notify_update()
+        if changed:
+            notify_update()
+        else:
+            log("Expected Values unchanged")
+
+        try:
+            write_json(
+                DATA_FILE,
+                data,
+                validate_expected_values
+            )
+
+        except Exception:
+            log_exception("Unable to save Expected Values")
+            log("Using Expected Values in memory")
+            return
+
+        if save_metadata():
+            log("Expected Values cache updated")
+        else:
+            log("Expected Values metadata not saved")
 
     except Exception:
         log_exception("Expected Values update failed")
-
-        if _expected:
-            log("Using previous Expected Values cache")
-        else:
-            log("Expected Values unavailable")
+        log_fallback()
 
 
 def refresh():
     global _pending
+    global _request_id
+    global _watchdog
 
     if not _active or _pending:
         return
@@ -326,20 +654,27 @@ def refresh():
 
     _metadata["last_attempt_at"] = time.time()
 
-    try:
-        save_metadata()
+    save_metadata()
 
-    except Exception:
-        log_exception("Unable to save request metadata")
+    _request_id += 1
+    request_id = _request_id
 
     _pending = True
 
     log("Expected Values download started")
 
     try:
+        _watchdog = BigWorld.callback(
+            REQUEST_WATCHDOG_TIMEOUT,
+            lambda: on_timeout(request_id)
+        )
+
         BigWorld.fetchURL(
             EXPECTED_VALUES_URL,
-            on_response,
+            lambda response: on_response(
+                request_id,
+                response
+            ),
             timeout=REQUEST_TIMEOUT
         )
 
@@ -347,7 +682,10 @@ def refresh():
 
     except Exception:
         _pending = False
+        cancel_watchdog()
+
         log_exception("HTTP request submission failed")
+        log_fallback()
 
 
 def check_cache():
@@ -386,6 +724,7 @@ def is_ready():
 
 def start(update_handler=None):
     global _active
+    global _pending
     global _callback
     global _update_handler
 
@@ -393,12 +732,20 @@ def start(update_handler=None):
         return
 
     _active = True
+    _pending = False
     _update_handler = update_handler
 
     log("Expected Values module started")
     log("Cache directory: %s" % CACHE_DIR)
 
-    load_cache()
+    try:
+        load_cache()
+
+    except Exception:
+        _metadata["last_checked_at"] = 0.0
+
+        log_exception("Local cache initialization failed")
+        log_fallback()
 
     if _expected:
         age = elapsed_since(
@@ -422,14 +769,32 @@ def start(update_handler=None):
 
 def stop():
     global _active
+    global _pending
     global _callback
     global _update_handler
+    global _request_id
 
     _active = False
+    _pending = False
     _update_handler = None
 
+    _request_id += 1
+
+    cancel_watchdog()
+
     if _callback is not None:
-        BigWorld.cancelCallback(_callback)
+        callback = _callback
         _callback = None
+
+        try:
+            BigWorld.cancelCallback(callback)
+
+        except Exception:
+            log_exception(
+                "Cache callback cancellation failed"
+            )
+
+    _expected.clear()
+    _metadata.clear()
 
     log("Expected Values module stopped")

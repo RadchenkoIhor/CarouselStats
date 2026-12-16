@@ -1,7 +1,7 @@
-
 import math
 
 from .config import RATING_SCALE
+from .logger import log, log_exception
 
 
 def round_rating(value):
@@ -30,7 +30,18 @@ def calculate_wn8(actual, expected):
         return None
 
     for field in ("damage", "frags", "spot", "def"):
-        if actual[field] < 0:
+        value = actual[field]
+
+        if (
+            value < 0
+            or math.isnan(value)
+            or math.isinf(value)
+        ):
+            log(
+                "Invalid Actual Values: vehicle=%s, field=%s" %
+                (actual["intCD"], field)
+            )
+
             return None
 
     r_damage = (
@@ -85,13 +96,23 @@ def calculate_wn8(actual, expected):
         )
     )
 
-    return (
+    wn8 = (
         980.0 * r_damage_c
         + 210.0 * r_damage_c * r_frag_c
         + 155.0 * r_frag_c * r_spot_c
         + 75.0 * r_def_c * r_frag_c
         + 145.0 * min(1.8, r_win_c)
     )
+
+    if math.isnan(wn8) or math.isinf(wn8) or wn8 < 0:
+        log(
+            "Invalid WN8 result: vehicle=%s" %
+            actual["intCD"]
+        )
+
+        return None
+
+    return wn8
 
 
 def get_wr_color(value):
@@ -122,7 +143,17 @@ def get_wn8_color(value):
 
 def calculate(actual, expected):
     wr = calculate_wr(actual)
-    wn8 = calculate_wn8(actual, expected)
+
+    try:
+        wn8 = calculate_wn8(actual, expected)
+
+    except Exception:
+        wn8 = None
+
+        log_exception(
+            "WN8 calculation failed: vehicle=%s" %
+            actual["intCD"]
+        )
 
     return {
         "intCD": actual["intCD"],

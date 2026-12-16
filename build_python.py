@@ -3,6 +3,13 @@ from zipfile import ZipFile, ZIP_STORED
 import subprocess
 import shutil
 
+from src.python.scripts.client.gui.mods.carouselstats.config import (
+    GAME_VERSION,
+    MOD_NAME,
+    MOD_VERSION
+)
+
+
 ROOT = Path(__file__).resolve().parent
 
 PYTHON27 = Path(r"C:\Python27\python.exe")
@@ -13,7 +20,7 @@ BUILD = ROOT / "build" / "python"
 
 DIST = ROOT / "dist"
 
-OUTPUT = DIST / "carouselstats_probe.wotmod"
+OUTPUT = DIST / f"{MOD_NAME}_{MOD_VERSION}.wotmod"
 
 EXPECTED_MAGIC = bytes.fromhex("03 f3 0d 0a")
 
@@ -47,7 +54,8 @@ def compile_module(source, target):
 
 
 def main():
-    print("CarouselStats — Python build\n")
+    print(f"{MOD_NAME} Python {MOD_VERSION}")
+    print(f"World of Tanks {GAME_VERSION}\n")
 
     if not PYTHON27.is_file():
         raise FileNotFoundError(PYTHON27)
