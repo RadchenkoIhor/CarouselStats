@@ -21,7 +21,7 @@ RESOURCE_PATH = (
 
 JS_ANCHOR = (
     'children:[(0,si.jsx)(h,{vehicle:o,'
-    'validBP:vn(m,p,l),dimmed:u,statistic:l,'
+    'validBP:Rn(m,p,l),dimmed:u,statistic:l,'
     'selected:t,doubleRow:a}),'
 )
 

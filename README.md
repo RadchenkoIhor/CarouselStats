@@ -37,7 +37,7 @@ A standalone World of Tanks (EU) mod that displays color-coded per-vehicle Win R
 | Game               | World of Tanks |
 | Publisher          | Wargaming      |
 | Region             | EU             |
-| Game version       | 2.4.2.1        |
+| Game version       | 2.4.2.2        |
 | Mod version        | 0.8.3          |
 | Development status | Pre-release    |
 

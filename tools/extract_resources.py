@@ -6,7 +6,7 @@ PACKAGES_DIR = Path(
     r"\World of Tanks\ru\res\packages"
 )
 
-OUTPUT_DIR = Path("research/2.4.3.0")
+OUTPUT_DIR = Path("research/2.4.2.2")
 
 PREFIX = "gui/gameface/_dist/production/mono/hangar/"
 

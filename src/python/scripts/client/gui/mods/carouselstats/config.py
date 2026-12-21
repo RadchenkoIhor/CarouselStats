@@ -1,7 +1,7 @@
 
 import os
 
-GAME_VERSION = "2.4.2.1"
+GAME_VERSION = "2.4.2.2"
 MOD_NAME = "CarouselStats"
 MOD_VERSION = "0.8.3"
 
