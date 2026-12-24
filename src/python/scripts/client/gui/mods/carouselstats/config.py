@@ -3,7 +3,7 @@ import os
 
 GAME_VERSION = "2.4.2.2"
 MOD_NAME = "CarouselStats"
-MOD_VERSION = "0.8.3"
+MOD_VERSION = "0.8.4"
 
 EXPECTED_VALUES_URL = (
     "https://static.modxvm.com/"

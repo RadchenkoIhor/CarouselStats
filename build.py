@@ -1,6 +1,8 @@
-
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZipFile, ZIP_STORED
+from tempfile import TemporaryDirectory
+from hashlib import sha256
+import subprocess
 
 from src.python.scripts.client.gui.mods.carouselstats.config import (
     GAME_VERSION,
@@ -11,9 +13,17 @@ from src.python.scripts.client.gui.mods.carouselstats.config import (
 
 ROOT = Path(__file__).resolve().parent
 
-RESEARCH = ROOT / "research" / GAME_VERSION
 SOURCE = ROOT / "src"
+PYTHON_SOURCE = SOURCE / "python"
+RESEARCH = ROOT / "research" / GAME_VERSION
 BUILD = ROOT / "build"
+DIST = ROOT / "dist"
+
+PYTHON27 = Path(r"C:\Python27\python.exe")
+
+OUTPUT = DIST / f"{MOD_NAME}_{MOD_VERSION}.wotmod"
+
+EXPECTED_MAGIC = bytes.fromhex("03 f3 0d 0a")
 
 RESOURCE_PATH = (
     "gui/gameface/_dist/production/mono/hangar/main"
@@ -28,11 +38,28 @@ JS_ANCHOR = (
 STATS_COMPONENT = "CarouselStats(l,a),"
 
 
-def main():
-    print(f"{MOD_NAME} GUI {MOD_VERSION}")
-    print(f"World of Tanks {GAME_VERSION}")
-    print("WN8 mode: Event-driven bridge\n")
+def validate_environment():
+    required_files = (
+        PYTHON27,
+        RESEARCH / "hangar_resources.zip",
+        SOURCE / "carousel_stats.css",
+        SOURCE / "carousel_stats.js"
+    )
 
+    for file in required_files:
+        if not file.is_file():
+            raise FileNotFoundError(file)
+
+    if not PYTHON_SOURCE.is_dir():
+        raise FileNotFoundError(PYTHON_SOURCE)
+
+    BUILD.mkdir(parents=True, exist_ok=True)
+    DIST.mkdir(parents=True, exist_ok=True)
+
+    print("[OK] Build environment validated")
+
+
+def build_gui(resource_root):
     archive_path = RESEARCH / "hangar_resources.zip"
 
     with ZipFile(archive_path, "r") as archive:
@@ -69,13 +96,7 @@ def main():
 
     modified_css = original_css + "\n\n" + custom_css
 
-    output = (
-        BUILD /
-        "res_mods" /
-        GAME_VERSION /
-        RESOURCE_PATH
-    )
-
+    output = resource_root / RESOURCE_PATH
     output.mkdir(parents=True, exist_ok=True)
 
     (output / "main.css").write_text(
@@ -91,7 +112,156 @@ def main():
     print("[OK] CSS patched")
     print("[OK] JavaScript patched")
     print("[OK] CarouselStats component inserted")
-    print(f"[OK] Output: {output}")
+
+
+def compile_module(source, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    subprocess.run(
+        [
+            str(PYTHON27),
+            "-c",
+            "import py_compile; import sys; "
+            "py_compile.compile(sys.argv[1], "
+            "cfile=sys.argv[2], "
+            "dfile=sys.argv[3], doraise=True)",
+            str(source),
+            str(target),
+            source.relative_to(PYTHON_SOURCE).as_posix()
+        ],
+        check=True
+    )
+
+    if target.read_bytes()[:4] != EXPECTED_MAGIC:
+        raise RuntimeError(
+            f"Invalid Python magic number: {target}"
+        )
+
+    print(f"Compiled: {source.relative_to(PYTHON_SOURCE)}")
+
+
+def build_python(resource_root):
+    sources = sorted(PYTHON_SOURCE.rglob("*.py"))
+
+    if not sources:
+        raise RuntimeError("No Python source files found.")
+
+    for source in sources:
+        relative = source.relative_to(PYTHON_SOURCE)
+        target = resource_root / relative.with_suffix(".pyc")
+
+        compile_module(source, target)
+
+    print(f"[OK] Python modules compiled: {len(sources)}")
+
+
+def pack_resources(resource_root, package):
+    files = sorted(
+        file for file in resource_root.rglob("*")
+        if file.is_file()
+    )
+
+    if not files:
+        raise RuntimeError("No build resources found.")
+
+    members = {
+        "res/" + file.relative_to(resource_root).as_posix(): file
+        for file in files
+    }
+
+    with ZipFile(package, "x", ZIP_STORED) as archive:
+        for archive_path, file in members.items():
+            archive.write(file, archive_path)
+
+            print(f"Packed: {archive_path}")
+
+    return members
+
+
+def validate_package(package, members):
+    required_entries = {
+        "res/scripts/client/gui/mods/mod_carouselstats.pyc",
+        f"res/{RESOURCE_PATH}/bundle.js",
+        f"res/{RESOURCE_PATH}/main.css"
+    }
+
+    with ZipFile(package, "r") as archive:
+        entries = archive.infolist()
+        names = archive.namelist()
+
+        if len(names) != len(set(names)):
+            raise RuntimeError("Duplicate archive entries.")
+
+        if set(names) != set(members):
+            raise RuntimeError("Archive contents mismatch.")
+
+        if not required_entries.issubset(names):
+            raise RuntimeError("Required resources missing.")
+
+        if any(entry.compress_type != ZIP_STORED for entry in entries):
+            raise RuntimeError("Invalid compression method.")
+
+        invalid = archive.testzip()
+
+        if invalid is not None:
+            raise RuntimeError(f"CRC validation failed: {invalid}")
+
+        for name, file in members.items():
+            if archive.read(name) != file.read_bytes():
+                raise RuntimeError(f"Resource mismatch: {name}")
+
+    print(f"[OK] Package entries: {len(members)}")
+    print("[OK] Required resources present")
+    print("[OK] No duplicate entries")
+    print("[OK] ZIP_STORED verified")
+    print("[OK] CRC integrity verified")
+    print("[OK] Resource integrity verified")
+
+
+def main():
+    print(f"{MOD_NAME} {MOD_VERSION}")
+    print(f"World of Tanks {GAME_VERSION}")
+    print("Build mode: Unified Package")
+    print("WN8 mode: Event-driven bridge\n")
+
+    print("=== Environment Validation ===")
+    validate_environment()
+
+    with TemporaryDirectory(
+        prefix="carouselstats_",
+        dir=BUILD
+    ) as staging:
+
+        resource_root = Path(staging) / "res"
+        resource_root.mkdir()
+
+        print("\n=== Gameface Build ===")
+        build_gui(resource_root)
+
+        print("\n=== Python Build ===")
+        build_python(resource_root)
+
+        with TemporaryDirectory(
+            prefix="carouselstats_",
+            dir=DIST
+        ) as temporary:
+
+            package = Path(temporary) / OUTPUT.name
+
+            print("\n=== Unified Packaging ===")
+            members = pack_resources(resource_root, package)
+
+            print("\n=== Package Validation ===")
+            validate_package(package, members)
+
+            package.replace(OUTPUT)
+
+    digest = sha256(OUTPUT.read_bytes()).hexdigest()
+
+    print("\n=== Build Summary ===")
+    print(f"Output: {OUTPUT}")
+    print(f"Size: {OUTPUT.stat().st_size} bytes")
+    print(f"SHA-256: {digest}")
 
     print("\nBuild completed successfully.")
 
