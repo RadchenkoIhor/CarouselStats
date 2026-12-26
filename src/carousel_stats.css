@@ -6,9 +6,6 @@
 .carousel-stats {
     position: absolute;
 
-    left: 8rem;
-    bottom: 6rem;
-
     z-index: 20;
 
     display: flex;
@@ -31,6 +28,16 @@
             -1rem  1rem 0 #000000,
             0    1rem 0 #000000,
             1rem  1rem 0 #000000;
+}
+
+.carousel-stats-single {
+    left: 10rem;
+    bottom: 9rem;
+}
+
+.carousel-stats-double {
+    left: 4rem;
+    bottom: 5rem;
 }
 
 .carousel-stats-single .carousel-stats-wr,
@@ -56,6 +63,36 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
+}
+
+.carousel-stats-rental {
+    position: static;
+    flex-shrink: 0;
+    align-self: center;
+}
+
+.Information_identifier__rent_1fba5dce
+    > .Information_text_a2b2c19b {
+    margin-left: 0;
+    min-width: 0;
+}
+
+.Information_dd628d50
+    .Information_info_b2948982
+    .Information_identifier__rent_1fba5dce {
+    padding-left: 82rem;
+}
+
+.Information_dd628d50.Information_base__double_6e8d4f26
+    .Information_info_b2948982
+    .Information_identifier__rent_1fba5dce {
+    padding-left: 37rem;
+}
+
+.Information_base__double_6e8d4f26
+    .Information_identifier__rent_1fba5dce
+    > .Information_text_a2b2c19b {
+    margin-left: 2rem;
 }
 
 .carousel-stats-label {

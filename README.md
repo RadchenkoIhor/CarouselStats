@@ -1,104 +1,99 @@
 # CarouselStats
 
-A standalone World of Tanks (EU) mod that displays color-coded per-vehicle Win Rate (WR) and WN8 directly in the garage carousel, with automatic statistics updates.
+CarouselStats displays color-coded Win Rate (WR) and WN8 for each vehicle in the World of Tanks (EU) garage carousel. Statistics update automatically after battles. No XVM installation is required.
+
+## Releases
+
+**[Download the latest release](https://github.com/RadchenkoIhor/CarouselStats/releases/latest)** · [All releases and release notes](https://github.com/RadchenkoIhor/CarouselStats/releases)
+
+Under **Assets**, download the `.wotmod` file for your game version. The source code archives are for developers.
 
 ## Preview
 
 ### Single-row carousel
 
-![Single-row carousel](assets/preview/carousel_single_preview.jpg)
+![Single-row carousel showing WR and WN8 on vehicle cards](assets/preview/carousel_single_preview.jpg)
 
 ### Double-row carousel
 
-![Double-row carousel](assets/preview/carousel_double_preview.jpg)
-
-## Features
-
-- Per-vehicle Win Rate (WR).
-- Cumulative per-vehicle WN8 rating.
-- Independent six-color rating scales for WR and WN8.
-- Automatic statistics updates after battles.
-- Event-driven garage carousel updates.
-- Automatic retrieval of WN8 Expected Values.
-- Persistent Expected Values cache with a 12-hour TTL.
-- SHA-256 cache consistency checks.
-- JSON structure and value validation.
-- Automatic backup recovery for missing or invalid Expected Values cache files.
-- Offline fallback using previously cached Expected Values.
-- In-memory fallback when cache persistence fails.
-- Network request timeout, watchdog, and retry handling.
-- Adaptive layout for single-row and double-row garage carousels.
-- Unified single-file WOTMOD package.
-- No XVM installation required.
+![Double-row carousel showing WR and WN8 on vehicle cards](assets/preview/carousel_double_preview.jpg)
 
 ## Compatibility
 
-| Parameter          | Value          |
-| ------------------ | -------------- |
-| Game               | World of Tanks |
-| Publisher          | Wargaming      |
-| Region             | EU             |
-| Game version       | 2.4.2.2        |
-| Mod version        | 0.8.4          |
-| Development status | Pre-release    |
-
-## Architecture
-
-CarouselStats uses the game's local cumulative vehicle statistics to calculate WN8 and integrates the results directly into the native Gameface garage interface.
-
-Statistics are updated automatically through game events without requiring a client restart.
-
-WN8 Expected Values are provided by the XVM project and updated automatically. A persistent local cache, backup recovery, data validation, and network failure handling allow the mod to remain operational when Expected Values cannot be retrieved or saved.
-
-Win Rate remains available even when no valid Expected Values are available.
-
-The Python backend and Gameface interface resources are combined into a single WOTMOD package. No separate installation of interface resources into `res_mods` is required.
+| Parameter    | Value          |
+| ------------ | -------------- |
+| Game         | World of Tanks |
+| Publisher    | Wargaming      |
+| Region       | EU             |
+| Game version | 2.4.2.2        |
+| Mod version  | 0.8.5          |
 
 ## Installation
 
 1. Close the game client.
-2. Remove any previously installed version of CarouselStats, including its separately installed interface files if present.
-3. Place `CarouselStats_0.8.4.wotmod` into `mods/2.4.2.2/`.
+2. Remove any older CarouselStats package. If you previously installed separate interface files in `res_mods`, remove only the files installed by CarouselStats.
+3. Copy `CarouselStats_0.8.5.wotmod` into `mods/2.4.2.2/` in your World of Tanks installation directory.
 4. Launch the game.
+
+The package includes both the Python backend and the garage interface. No additional files are required in `res_mods`.
 
 ## Uninstallation
 
-Close the game and remove the CarouselStats WOTMOD package from the corresponding `mods` directory.
+Close the game and remove the CarouselStats `.wotmod` file from the corresponding `mods` directory.
 
-The persistent Expected Values cache may be retained for future installations or optionally removed from `mods/configs/CarouselStats/cache/`.
+You can keep the Expected Values cache for future installations or delete it from `mods/configs/CarouselStats/cache/`.
+
+## Features
+
+- Per-vehicle Win Rate and cumulative WN8 with independent six-color rating scales.
+- Automatic updates after battles without restarting the client.
+- Separate layouts for single-row and double-row carousels.
+- The native rental indicator stays beside the vehicle name, clear of the statistics. Long names use the game's built-in text truncation.
+- Automatic downloads and local caching of WN8 Expected Values.
+
+## How it works
+
+CarouselStats uses the game's local cumulative vehicle statistics to calculate WR and WN8. Game events trigger updates to the native Gameface garage interface.
+
+The XVM project provides the WN8 Expected Values. CarouselStats caches them locally for 12 hours and checks the cache using SHA-256, JSON structure validation, and value checks.
+
+If the cache is missing or invalid, the mod attempts to restore a backup. Network requests use timeouts, a watchdog, and retries. If a refresh fails, the mod can use previously cached values. If it cannot save the cache, it can keep the downloaded values in memory for the current session.
+
+When valid Expected Values are unavailable, Win Rate remains available for vehicles with recorded battles.
 
 ## Development
 
-The project uses Python 2.7 for the in-game backend, JavaScript and CSS for the garage interface, and Python 3 for build tools.
+The in-game backend uses Python 2.7. The garage interface uses JavaScript and CSS. The build tools run on Python 3.
 
 ### Build requirements
 
-- Python 3.
-- Python 2.7.
-- A compatible World of Tanks client.
-- Locally extracted Gameface resources.
+- Python 3 for the build tools.
+- Python 2.7 for compiling the in-game modules. The default executable path in `build.py` is `C:\Python27\python.exe`.
+- A compatible World of Tanks client for extracting Gameface resources.
 
 ### Build process
 
-Extract the resources from the compatible game client using `tools/extract_resources.py`, then run `python build.py`.
+Run all commands from the repository root.
 
-The unified build system performs:
+Verify the game installation path in `tools/extract_resources.py`, then extract the required Gameface resources once per game version:
 
-- Build environment validation.
-- Gameface JavaScript and CSS patching.
-- Python bytecode compilation and validation.
-- Unified WOTMOD packaging.
-- Package structure and resource integrity validation.
-- CRC and SHA-256 integrity checks.
-- Atomic replacement of the output package after successful validation.
+```powershell
+python tools/extract_resources.py
+```
 
-The resulting WOTMOD package is generated in the `dist` directory.
+To build the mod, run:
 
-Original game resources are not included in this repository.
+```powershell
+python build.py
+```
 
-## Releases
+Subsequent builds can be performed without repeating resource extraction, provided the extracted resources are still available and up to date.
 
-Version history and release notes are available in the Releases section.
+The build script validates the environment, checks the JavaScript anchors and rental UI CSS selectors, patches the Gameface resources, and compiles the Python modules. It then packs the resources into a single uncompressed WOTMOD archive.
+
+Before replacing the output file, the script checks the archive structure, required entries, compression method, CRCs, and resource contents. It then prints the SHA-256 digest of the finished package.
+
+The resulting `.wotmod` file is written to `dist/`. Original game resources are not included in this repository.
 
 ## Disclaimer
 

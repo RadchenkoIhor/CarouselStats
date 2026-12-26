@@ -59,6 +59,71 @@ def validate_environment():
     print("[OK] Build environment validated")
 
 
+def replace_once(content, anchor, replacement, label):
+    matches = content.count(anchor)
+
+    if matches != 1:
+        raise RuntimeError(
+            f"Unexpected {label} anchor count: {matches} (expected 1)"
+        )
+
+    return content.replace(anchor, replacement, 1)
+
+
+def relocate_rental_counter(js):
+    counter = (
+        '(0,si.jsx)(ae.ShortCounter,{'
+        'time:e.rent.leftTime,'
+        'wins:e.rent.leftWins,'
+        'battles:e.rent.leftBattles,'
+        'classNames:{base:Pg,icon:Mg,text:Lg}})'
+    )
+
+    relocated = counter.replace(
+        "base:Pg",
+        'base:Es(Pg,"carousel-stats-rental",doubleRow&&Eg)'
+    )
+
+    js = replace_once(js, "," + counter, "", "rental counter")
+
+    js = replace_once(
+        js,
+        "function $g({vehicle:e,className:t,classNames:a})",
+        "function $g({vehicle:e,className:t,classNames:a,doubleRow})",
+        "vehicle name component"
+    )
+
+    name = "(0,si.jsx)(Rg,{className:a?.name,premium:e.premium,"
+
+    js = replace_once(
+        js,
+        "children:[" + name,
+        "children:[" + relocated + "," + name,
+        "vehicle name insertion"
+    )
+
+    return replace_once(
+        js,
+        "(0,si.jsx)($g,{vehicle:e})",
+        "(0,si.jsx)($g,{vehicle:e,doubleRow:s})",
+        "vehicle name call"
+    )
+
+
+def validate_rental_styles(css):
+    required = (
+        ".Information_dd628d50",
+        ".Information_info_b2948982",
+        ".Information_base__double_6e8d4f26",
+        ".Information_identifier__rent_1fba5dce",
+        ".Information_text_a2b2c19b"
+    )
+
+    for selector in required:
+        if selector not in css:
+            raise RuntimeError(f"Missing rental CSS selector: {selector}")
+
+
 def build_gui(resource_root):
     archive_path = RESEARCH / "hangar_resources.zip"
 
@@ -79,19 +144,16 @@ def build_gui(resource_root):
         SOURCE / "carousel_stats.js"
     ).read_text(encoding="utf-8")
 
-    matches = original_js.count(JS_ANCHOR)
+    validate_rental_styles(original_css)
 
-    if matches != 1:
-        raise RuntimeError(
-            f"Unexpected JS anchor count: {matches}"
-        )
-
-    modified_js = original_js.replace(
+    modified_js = replace_once(
+        original_js,
         JS_ANCHOR,
         JS_ANCHOR + STATS_COMPONENT,
-        1
+        "JS"
     )
 
+    modified_js = relocate_rental_counter(modified_js)
     modified_js += "\n\n" + custom_js + "\n"
 
     modified_css = original_css + "\n\n" + custom_css
@@ -112,6 +174,7 @@ def build_gui(resource_root):
     print("[OK] CSS patched")
     print("[OK] JavaScript patched")
     print("[OK] CarouselStats component inserted")
+    print("[OK] Native rental counter relocated")
 
 
 def compile_module(source, target):
